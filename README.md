@@ -4,58 +4,14 @@ Lightweight C media player built with FFmpeg, SDL3, and libass.
 
 ## Features
 
-- Interactive OSD (mouse controls for Play/Pause, Seek bar, Mute, CC)
-- Multi-threaded pipeline: demuxer + video decoder + audio decoder + main render thread
-- Hardware decode: VAAPI → CUDA → VDPAU → software (auto-fallback)
-- Render: OpenGL → OpenGLES2 → Vulkan → software (auto-select)
-- Subtitle support: ASS/SSA (full styling via libass) and SRT/WebVTT (auto-converted via FFmpeg)
-- Subtitle pre-loading: Subtitles never disappear or desync, even after multiple seeks
-- Audio master clock, wall-clock fallback
-- Adaptive queue sizing based on RAM/CPU
-- Seek with stale-packet guard (no H.264 reference warnings)
-- Persistent demuxer — seek back after EOF works
-- Playlist from folders or explicit files, natural sort
-- Idle screen with file picker, drag & drop
-- Texture downscale to window size
-
-## Layout
-
-```
-src/main.c      entry point, file-to-file loop
-src/player.c    open/close, main loop, seek, events, frame presentation
-src/video.c     video decode + render + HW accel
-src/audio.c     audio decode + resample + SDL audio stream
-src/subtitle.c  libass integration, subtitle preloader
-src/osd.c       interactive On-Screen Display (mouse controls)
-src/playlist.c  folder scan + playlist building
-src/idle.c      idle screen + file picker
-src/utils.c     clock, natural sort, media check, UI text cache
-src/player.h    shared types, tunables, declarations
-assets/         .desktop entry + .svg icon
-Makefile
-```
-
-## Dependencies
-
-FFmpeg 6.1+, SDL3, SDL3_ttf, libass. A TrueType font (DejaVu/Liberation/Noto) for UI text.
-
-**Arch:**
-```bash
-sudo pacman -S gcc pkg-config ffmpeg sdl3 sdl3_ttf libass ttf-dejavu
-```
-
-**Debian / Ubuntu:**
-```bash
-sudo apt install gcc pkg-config libavcodec-dev libavformat-dev libavutil-dev \
-    libswscale-dev libswresample-dev libsdl3-dev libsdl3-ttf-dev libass-dev \
-    fonts-dejavu-core
-```
+- Hardware decode (VAAPI / CUDA / VDPAU) with automatic SW fallback
+- ASS/SSA + SRT/WebVTT subtitles, pre-loaded so they never desync
+- Interactive OSD with mouse controls (play, seek, volume, subtitles)
+- Multi-threaded pipeline, persistent demuxer (seek works after EOF)
+- Playlist from folders or files, natural sort
+- Idle screen with file picker + drag & drop
 
 ## Install
-
-> **`.deb` note:** built on **Debian Forky** (Testing/Sid). Requires
-> `libavcodec63` and `libsdl3-0`. On Debian 13 (Trixie) or older, use the
-> **AppImage** instead.
 
 **Any Linux (recommended):**
 ```bash
@@ -66,22 +22,30 @@ chmod +x VidP-x86_64.AppImage
 
 **Debian Forky / Testing / Sid:**
 ```bash
-wget https://github.com/dyumpy73/vidp/releases/latest/download/vidp_0.2.0_amd64.deb
-sudo dpkg -i vidp_0.2.0_amd64.deb
+wget https://github.com/dyumpy73/vidp/releases/latest/download/vidp_0.2.1_amd64.deb
+sudo dpkg -i vidp_0.2.1_amd64.deb
 sudo apt install -f
 ```
 
+> **`.deb`** is built on Debian Forky. Older Debian use the AppImage.
+
 ## Building
 
-```bash
-make            # debug-friendly, unstripped
-make debug      # -g -O0
-make release    # -O2, stripped
-make clean
+Deps: FFmpeg 6.1+, SDL3, SDL3_ttf, libass, plus a TrueType font.
 
-sudo make install                     # system-wide
-sudo make install PREFIX=$HOME/.local # user-only, no root
-sudo make uninstall [PREFIX=...]      # must match install PREFIX
+### Arch
+```bash
+sudo pacman -S gcc pkg-config ffmpeg sdl3 sdl3_ttf libass ttf-dejavu
+```
+
+### Debian / Ubuntu
+```bash
+sudo apt install gcc pkg-config libavcodec-dev libavformat-dev libavutil-dev \
+    libswscale-dev libswresample-dev libsdl3-dev libsdl3-ttf-dev libass-dev \
+    fonts-dejavu-core
+
+make release                    # optimized
+sudo make install               # or: make install PREFIX=$HOME/.local
 ```
 
 Manual build without Make:
@@ -100,67 +64,52 @@ vidp ep1.mkv ep2.mkv  # explicit files
 vidp                  # idle screen
 ```
 
-- Folders are scanned non-recursively; hidden files are skipped.
-- Extensions: `mkv mp4 avi webm mov flv m4v wmv mpg mpeg ogv`.
+- Supported: `mkv mp4 avi webm mov flv m4v wmv mpg mpeg ogv`.
 
-### Environment variables
+## Controls
 
-| Variable | Effect |
-| :--- | :--- |
-| `VIDP_SCALE=off` (or `0`) | Disable downscaling the video texture to window size. |
-| `VIDP_THREADS=<n>` | Video decoder threads (default 2 on HW, min(4,cores) on SW). |
-| `VIDP_FRAME_QUEUE=<n>` | Frame queue size, 2–8. |
-| `VIDP_PACKET_QUEUE=<n>` | Packet queue size, 4–32. |
-| `VIDP_LOWMEM=1` | Force minimal queues. |
-
-## Keyboard & Mouse Controls 
-
-### Playback (Keyboard)
+### Keyboard
 
 | Key | Action |
 | :--- | :--- |
 | **Space** | Pause / resume |
-| **Left / Right** | Seek −10 s / +10 s (Right near the end → next track) |
-| **Up / Down** | Volume ±10 % (cap 100 %) |
-| **F** | Toggle fullscreen |
-| **N** | Next track (no effect on the last one) |
-| **P** | Previous track (restarts the file if on the first one) |
+| **← / →** | Seek −10s / +10s |
+| **↑ / ↓** | Volume ±10% |
+| **F** | Fullscreen |
+| **N / P** | Next / Previous track |
 | **V** | Toggle subtitles |
-| **S** | Cycle subtitle streams (last step = off) |
+| **S** | Cycle subtitle streams |
 | **Esc** | Quit |
 
-### Playback (Mouse)
 
-| Action | Function |
-| :--- | :--- |
-| Move Mouse | Show OSD Overlay |
-| Click Play/Pause | Toggle playback |
-| Drag Seek Bar | Preview & seek to time |
-| Click Prev/Next | Change track |
-| Click CC | Cycle subtitles |
-| Click Speaker | Toggle mute |
+### Mouse
 
-### Idle screen
+Move mouse → OSD appears. Click play/pause, drag seek bar, prev/next, CC, mute.
+
+### idle & File picker
 
 | Key | Action |
 | :--- | :--- |
-| **Ctrl+O** | Open file picker |
-| **Esc** | Quit |
-
-### File picker
-
-Selections persist while navigating between folders, so files from several
-folders can be queued in one go.
-
-| Key | Action |
-| :--- | :--- |
-| **Up / Down / PageUp / PageDown / Home / End** | Move cursor |
-| **Enter** | On a folder: open it. On a file: play all selected files (or the cursor file if nothing is selected) |
+| **CTRL+O** | Open file picker |
+| **Enter** | Play (or open folder) |
 | **Backspace** | Parent folder |
-| **Space** (hold) + arrows | Range select / unselect (depends on the state of the first item), release to commit |
-| **Ctrl+A** | Select / unselect all files in the current folder |
-| **Ctrl+Enter** | Play all media in the folder under the cursor (or the current folder if the cursor is on a file); ignores selection, non-recursive |
-| **Esc** | Cancel |
+| **Space + arrows** | Range select |
+| **Ctrl+A** | Select / unselect all |
+| **Ctrl+Enter** | Play all media in the folder |
+| **Esc** | Cancel / quit |
+
+
+## Environment
+
+| Variable | Effect |
+| :--- | :--- |
+| `VIDP_SCALE=off` | Disable texture downscaling to window size |
+| `VIDP_THREADS=<n>` | Video decoder threads (default 2 on HW, min(4,cores) on SW). |
+| `VIDP_FRAME_QUEUE=<n>` | Frame queue size, 2–8. |
+| `VIDP_PACKET_QUEUE=<n>` | Packet queue size, 4–32. |
+| `VIDP_LOWMEM=1` | Minimal queues for low-RAM systems. |
+| `VIDP_HW=off` | Force software decode. |
+
 
  ## Known Limitations
  
