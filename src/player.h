@@ -14,6 +14,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #if defined(__linux__) && defined(__GLIBC__)
 #include <malloc.h>
@@ -33,7 +34,6 @@
 #define AV_SYNC_THRESHOLD_MAX 0.100
 #define AV_SYNC_THRESHOLD_MIN -0.100
 #define AV_SYNC_DROP_THRESHOLD -0.020
-#define AV_SYNC_DELAY_THRESHOLD 0.002
 #define MAX_SUBTITLE_STREAM 32
 #define SUBTITLE_PREROLL_SEC 1.5
 #define AV_SYNC_DROP_AUDIO -0.050
@@ -131,8 +131,6 @@ typedef struct {
   struct SwsContext *sws_ctx;
   struct SwrContext *swr_ctx;
 
-  AVFrame *frame_video;
-  AVFrame *frame_audio;
   AVFrame *frame_yuv;
   AVFrame *last_rendered_frame;
 
@@ -202,6 +200,8 @@ typedef struct {
   int is_hw_accel;
   enum AVPixelFormat hw_pix_fmt;
   int hw_transfer_failures;
+  int hw_verified;
+  const char *hw_device_name;
   int subtitle_visible;
   uint32_t current_tex_format;
   uint32_t tex_cs;
@@ -215,10 +215,8 @@ typedef struct {
   int has_last_frame;
   OSDState osd;
 
-  int *global_quit_ref;
   int *playlist_index_ref;
   int playlist_count;
-  int playlist_index;
   NavAction nav_action;
 
   atomic_int seek_requested;
@@ -226,9 +224,6 @@ typedef struct {
   int step_pending;
   int consecutive_drops;
   int sub_has_pixels;
-
-  char *sub_tmp;
-  int sub_tmp_cap;
 } PlayerContext;
 
 /* ---- utils.c ---- */
@@ -285,7 +280,7 @@ int osd_is_visible(PlayerContext *ctx);
 void osd_on_mouse_move(PlayerContext *ctx, float mx, float my);
 void osd_on_mouse_down(PlayerContext *ctx, float mx, float my);
 void osd_on_mouse_up(PlayerContext *ctx, float mx, float my);
-void osd_render(PlayerContext *ctx, const SDL_FRect *dest_rect);
+void osd_render(PlayerContext *ctx);
 void player_set_volume(PlayerContext *ctx, float v);
 
 /* ---- player.c ---- */
@@ -294,6 +289,8 @@ void packet_queue_put(PacketQueue *q, AVPacket *pkt, atomic_int *seek_gen,
                       int gen);
 AVPacket *packet_queue_get(PacketQueue *q);
 void packet_queue_flush(PacketQueue *q);
+void packet_queue_destroy(PacketQueue *q);
+void frame_queue_destroy(FrameQueue *q);
 int thread_demux(void *data);
 void player_detect_device_tuning(PlayerContext *ctx);
 int player_open_file(PlayerContext *ctx, const char *filepath, int index,

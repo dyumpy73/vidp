@@ -148,6 +148,32 @@ void packet_queue_flush(PacketQueue *q) {
   SDL_UnlockMutex(q->mutex);
 }
 
+void packet_queue_destroy(PacketQueue *q) {
+  if (!q)
+    return;
+  if (q->mutex) {
+    SDL_DestroyMutex(q->mutex);
+    q->mutex = NULL;
+  }
+  if (q->cond) {
+    SDL_DestroyCondition(q->cond);
+    q->cond = NULL;
+  }
+}
+
+void frame_queue_destroy(FrameQueue *q) {
+  if (!q)
+    return;
+  if (q->mutex) {
+    SDL_DestroyMutex(q->mutex);
+    q->mutex = NULL;
+  }
+  if (q->cond) {
+    SDL_DestroyCondition(q->cond);
+    q->cond = NULL;
+  }
+}
+
 int thread_demux(void *data) {
   PlayerContext *ctx = (PlayerContext *)data;
   AVPacket *pkt = av_packet_alloc();
@@ -323,6 +349,41 @@ void player_do_seek(PlayerContext *ctx, double target_sec) {
   trim_memory();
 }
 
+static int hw_backend_available(enum AVHWDeviceType type) {
+  switch (type) {
+  case AV_HWDEVICE_TYPE_VAAPI:
+    return access("/dev/dri/renderD128", R_OK) == 0 ||
+           access("/dev/dri/card0", R_OK) == 0;
+  case AV_HWDEVICE_TYPE_CUDA:
+    return access("/dev/nvidia0", R_OK) == 0 &&
+           access("/dev/nvidiactl", R_OK) == 0;
+  case AV_HWDEVICE_TYPE_VDPAU:
+    return getenv("DISPLAY") != NULL;
+  default:
+    return 1;
+  }
+}
+
+static int hw_backend_supports_h264(enum AVHWDeviceType type, int profile) {
+  int is_10bit = (profile == AV_PROFILE_H264_HIGH_10 ||
+                  profile == AV_PROFILE_H264_HIGH_10_INTRA);
+  int is_422 = (profile == AV_PROFILE_H264_HIGH_422 ||
+                profile == AV_PROFILE_H264_HIGH_422_INTRA);
+  int is_444 = (profile == AV_PROFILE_H264_HIGH_444_PREDICTIVE ||
+                profile == AV_PROFILE_H264_HIGH_444_INTRA);
+
+  if (!is_10bit && !is_422 && !is_444)
+    return 1;
+
+  if (type == AV_HWDEVICE_TYPE_VAAPI || type == AV_HWDEVICE_TYPE_VDPAU)
+    return 0;
+
+  if (type == AV_HWDEVICE_TYPE_CUDA)
+    return is_10bit ? 1 : 0;
+
+  return 1;
+}
+
 int player_open_file(PlayerContext *ctx, const char *filepath, int index,
                      int total) {
   memset(ctx, 0, sizeof(PlayerContext));
@@ -334,7 +395,6 @@ int player_open_file(PlayerContext *ctx, const char *filepath, int index,
   ctx->window = g_window;
   ctx->renderer = g_renderer;
   ctx->playlist_count = total;
-  ctx->playlist_index = index;
   ctx->nav_action = NAV_NEXT;
   ctx->volume = g_master_volume;
   ctx->osd.pre_mute_volume = 1.0f;
@@ -415,36 +475,75 @@ int player_open_file(PlayerContext *ctx, const char *filepath, int index,
   static const enum AVHWDeviceType linux_hw_priority[] = {
       AV_HWDEVICE_TYPE_VAAPI, AV_HWDEVICE_TYPE_CUDA, AV_HWDEVICE_TYPE_VDPAU,
       AV_HWDEVICE_TYPE_NONE};
-  for (int i = 0; linux_hw_priority[i] != AV_HWDEVICE_TYPE_NONE; i++) {
-    for (int j = 0;; j++) {
-      const AVCodecHWConfig *config = avcodec_get_hw_config(v_codec, j);
-      if (!config)
-        break;
-      if ((config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) &&
-          config->device_type == linux_hw_priority[i]) {
-        if (av_hwdevice_ctx_create(&ctx->hw_device_ctx, linux_hw_priority[i],
-                                   NULL, NULL, 0) >= 0) {
-          ctx->hw_pix_fmt = config->pix_fmt;
-          ctx->v_codec_ctx->hw_device_ctx = av_buffer_ref(ctx->hw_device_ctx);
-          ctx->v_codec_ctx->get_format = get_hw_format;
-          ctx->is_hw_accel = 1;
-          printf("[VidP] HW Acceleration active: %s\n",
-                 av_hwdevice_get_type_name(linux_hw_priority[i]));
+
+  const char *hw_env = getenv("VIDP_HW");
+  int hw_disabled =
+      hw_env && (strcmp(hw_env, "off") == 0 || strcmp(hw_env, "0") == 0);
+
+  int hw_config_attempted = 0;
+
+  if (!hw_disabled) {
+    for (int i = 0; linux_hw_priority[i] != AV_HWDEVICE_TYPE_NONE; i++) {
+      enum AVHWDeviceType type = linux_hw_priority[i];
+      const char *tname = av_hwdevice_get_type_name(type);
+
+      if (!hw_backend_available(type)) {
+        continue;
+      }
+
+      if (v_par->codec_id == AV_CODEC_ID_H264 &&
+          !hw_backend_supports_h264(type, v_par->profile)) {
+        printf("[VidP] Skipping %s: H.264 profile %d not supported.\n",
+               tname ? tname : "?", v_par->profile);
+        continue;
+      }
+
+      for (int j = 0;; j++) {
+        const AVCodecHWConfig *config = avcodec_get_hw_config(v_codec, j);
+        if (!config)
           break;
+        if ((config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) &&
+            config->device_type == type) {
+          if (av_hwdevice_ctx_create(&ctx->hw_device_ctx, type, NULL, NULL,
+                                     0) >= 0) {
+            ctx->hw_pix_fmt = config->pix_fmt;
+            ctx->v_codec_ctx->hw_device_ctx = av_buffer_ref(ctx->hw_device_ctx);
+            ctx->v_codec_ctx->get_format = get_hw_format;
+            ctx->is_hw_accel = 1;
+            ctx->hw_device_name = tname;
+            ctx->hw_verified = 0;
+            hw_config_attempted = 1;
+            break;
+          }
         }
       }
+      if (ctx->is_hw_accel)
+        break;
     }
-    if (ctx->is_hw_accel)
-      break;
   }
 
   player_configure_video_threads(ctx->v_codec_ctx, ctx->is_hw_accel);
 
   if (avcodec_open2(ctx->v_codec_ctx, v_codec, NULL) < 0) {
-    if (!ctx->is_hw_accel)
+    if (!hw_config_attempted)
       goto fail;
+    fprintf(stderr,
+            "[VidP] HW accel open failed (%s); falling back to SW decode.\n",
+            ctx->hw_device_name ? ctx->hw_device_name : "?");
+    ctx->is_hw_accel = 0;
+    ctx->hw_pix_fmt = AV_PIX_FMT_NONE;
+    ctx->hw_verified = -1;
+    ctx->hw_device_name = NULL;
+    if (ctx->hw_device_ctx) {
+      av_buffer_unref(&ctx->hw_device_ctx);
+      ctx->hw_device_ctx = NULL;
+    }
     if (!player_init_sw_video(ctx))
       goto fail;
+  } else if (hw_config_attempted) {
+    printf("[VidP] HW accel configured: %s (pending verification on first "
+           "frame)\n",
+           ctx->hw_device_name ? ctx->hw_device_name : "?");
   }
 
   ctx->width = ctx->v_codec_ctx->width;
@@ -475,10 +574,8 @@ int player_open_file(PlayerContext *ctx, const char *filepath, int index,
   player_init_subtitles(ctx);
   player_preload_subtitles(ctx);
 
-  ctx->frame_video = av_frame_alloc();
-  ctx->frame_audio = av_frame_alloc();
   ctx->last_rendered_frame = av_frame_alloc();
-  if (!ctx->frame_video || !ctx->frame_audio || !ctx->last_rendered_frame)
+  if (!ctx->last_rendered_frame)
     goto fail;
 
   const char *base = strrchr(filepath, '/');
@@ -525,10 +622,6 @@ void player_close_file(PlayerContext *ctx) {
     ctx->sub_tex = NULL;
   }
 
-  free(ctx->sub_tmp);
-  ctx->sub_tmp = NULL;
-  ctx->sub_tmp_cap = 0;
-
   if (ctx->sdl_stream) {
     SDL_DestroyAudioStream(ctx->sdl_stream);
     ctx->sdl_stream = NULL;
@@ -547,13 +640,15 @@ void player_close_file(PlayerContext *ctx) {
       av_frame_free(&ctx->v_frame_q.frames[i]);
   }
 
-  if (ctx->frame_video)
-    av_frame_free(&ctx->frame_video);
-  if (ctx->frame_audio)
-    av_frame_free(&ctx->frame_audio);
+  packet_queue_flush(&ctx->v_pkt_q);
+  packet_queue_flush(&ctx->a_pkt_q);
+
+  packet_queue_destroy(&ctx->v_pkt_q);
+  packet_queue_destroy(&ctx->a_pkt_q);
+  frame_queue_destroy(&ctx->v_frame_q);
+
   if (ctx->last_rendered_frame)
     av_frame_free(&ctx->last_rendered_frame);
-
   if (ctx->v_codec_ctx)
     avcodec_free_context(&ctx->v_codec_ctx);
   if (ctx->a_codec_ctx)
@@ -578,6 +673,13 @@ void player_close_file(PlayerContext *ctx) {
     SDL_DestroyMutex(ctx->seek_mutex);
     ctx->seek_mutex = NULL;
   }
+
+  ctx->is_hw_accel = 0;
+  ctx->hw_pix_fmt = AV_PIX_FMT_NONE;
+  ctx->hw_verified = -1;
+  ctx->hw_device_name = NULL;
+  ctx->hw_transfer_failures = 0;
+
   trim_memory();
 }
 
@@ -657,7 +759,7 @@ void player_present_frame(PlayerContext *ctx) {
     }
   }
 
-  osd_render(ctx, &dest_rect);
+  osd_render(ctx);
 
   SDL_RenderPresent(ctx->renderer);
   ctx->has_last_frame = 1;
@@ -806,7 +908,6 @@ void player_handle_events(PlayerContext *ctx, int *global_quit,
 
 void player_run_loop(PlayerContext *ctx, int *global_quit,
                      int *playlist_index) {
-  ctx->global_quit_ref = global_quit;
   ctx->playlist_index_ref = playlist_index;
   SDL_FlushEvent(SDL_EVENT_KEY_DOWN);
   SDL_FlushEvent(SDL_EVENT_KEY_UP);

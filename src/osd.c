@@ -290,10 +290,9 @@ static void draw_icon_speaker(SDL_Renderer *r, SDL_FRect btn, float volume) {
 
 /* ---------------- Main Render ---------------- */
 
-void osd_render(PlayerContext *ctx, const SDL_FRect *dest_rect) {
+void osd_render(PlayerContext *ctx) {
   if (!osd_is_visible(ctx) || !ctx->fmt_ctx)
     return;
-  (void)dest_rect;
 
   OSDLayout L;
   compute_layout(ctx, &L);

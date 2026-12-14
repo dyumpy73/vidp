@@ -1,6 +1,7 @@
 #include "player.h"
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <time.h>
 
 static void player_fallback_to_sw(PlayerContext *ctx);
 
@@ -61,6 +62,8 @@ int player_init_sw_video(PlayerContext *ctx) {
 
 static void player_fallback_to_sw(PlayerContext *ctx) {
   printf("[VidP] HW decode failed. Falling back to software.\n");
+  ctx->hw_verified = -1;
+  ctx->hw_device_name = NULL;
   if (!player_init_sw_video(ctx))
     return;
   ctx->seek_target = ctx->last_video_time;
@@ -109,6 +112,7 @@ int player_init_display(PlayerContext *ctx, const char *title) {
     if (!is_tiling_wm && !is_maximized && !is_fullscreen)
       SDL_SetWindowSize(ctx->window, win_w, win_h);
   }
+
   const char *drivers[] = {"opengl", "opengles2", "vulkan", "software", NULL};
   for (int i = 0; ctx->renderer == NULL && drivers[i] != NULL; i++) {
     SDL_SetHint(SDL_HINT_RENDER_DRIVER, drivers[i]);
@@ -118,6 +122,7 @@ int player_init_display(PlayerContext *ctx, const char *title) {
       break;
     }
   }
+
   if (!ctx->renderer) {
     SDL_ResetHint(SDL_HINT_RENDER_DRIVER);
     ctx->renderer = SDL_CreateRenderer(ctx->window, NULL);
@@ -128,12 +133,7 @@ int player_init_display(PlayerContext *ctx, const char *title) {
     return 0;
   if (SDL_GetWindowFlags(ctx->window) & SDL_WINDOW_HIDDEN)
     SDL_ShowWindow(ctx->window);
-  ctx->texture =
-      SDL_CreateTexture(ctx->renderer, SDL_PIXELFORMAT_IYUV,
-                        SDL_TEXTUREACCESS_STREAMING, ctx->width, ctx->height);
-  if (ctx->texture)
-    SDL_SetTextureScaleMode(ctx->texture, SDL_SCALEMODE_LINEAR);
-  return ctx->texture != NULL;
+  return 1;
 }
 
 static int downscale_enabled(void) {
@@ -307,6 +307,36 @@ void player_render_current_frame(PlayerContext *ctx, AVFrame *render_frame) {
   player_present_frame(ctx);
 }
 
+static int video_frame_is_hw(PlayerContext *ctx, const AVFrame *frame) {
+  if (!ctx->is_hw_accel || ctx->hw_pix_fmt == AV_PIX_FMT_NONE)
+    return 0;
+
+  if (frame->format == ctx->hw_pix_fmt) {
+    if (ctx->hw_verified != 1) {
+      ctx->hw_verified = 1;
+      printf("[VidP] HW acceleration verified: %s\n",
+             ctx->hw_device_name ? ctx->hw_device_name : "?");
+    }
+    return 1;
+  }
+
+  if (ctx->hw_verified == 0) {
+    fprintf(stderr,
+            "[VidP] HW accel failed at decode (frame format=%d, expected=%d); "
+            "continuing with SW decode.\n",
+            frame->format, (int)ctx->hw_pix_fmt);
+    ctx->hw_verified = -1;
+  }
+  ctx->is_hw_accel = 0;
+  ctx->hw_pix_fmt = AV_PIX_FMT_NONE;
+  ctx->hw_device_name = NULL;
+  if (ctx->hw_device_ctx) {
+    av_buffer_unref(&ctx->hw_device_ctx);
+    ctx->hw_device_ctx = NULL;
+  }
+  return 0;
+}
+
 static void drain_video_decoder(PlayerContext *ctx, AVFrame *frame) {
   avcodec_send_packet(ctx->v_codec_ctx, NULL);
   int ret = avcodec_receive_frame(ctx->v_codec_ctx, frame);
@@ -315,7 +345,7 @@ static void drain_video_decoder(PlayerContext *ctx, AVFrame *frame) {
     AVFrame *render_frame = frame;
     AVFrame *sw_frame = NULL;
 
-    if (ctx->is_hw_accel && frame->format == ctx->hw_pix_fmt) {
+    if (video_frame_is_hw(ctx, frame)) {
       sw_frame = av_frame_alloc();
       if (sw_frame && av_hwframe_transfer_data(sw_frame, frame, 0) >= 0) {
         sw_frame->pts = frame->pts;
@@ -414,7 +444,7 @@ int thread_video_decode(void *data) {
       AVFrame *render_frame = frame;
       AVFrame *sw_frame = NULL;
 
-      if (ctx->is_hw_accel && frame->format == ctx->hw_pix_fmt) {
+      if (video_frame_is_hw(ctx, frame)) {
         sw_frame = av_frame_alloc();
         if (sw_frame && av_hwframe_transfer_data(sw_frame, frame, 0) >= 0) {
           sw_frame->pts = frame->pts;
