@@ -6,7 +6,6 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
-#include <time.h>
 
 static float g_master_volume = 1.0f;
 static SDL_Window *g_window = NULL;
@@ -375,8 +374,11 @@ static int hw_backend_supports_h264(enum AVHWDeviceType type, int profile) {
   if (!is_10bit && !is_422 && !is_444)
     return 1;
 
-  if (type == AV_HWDEVICE_TYPE_VAAPI || type == AV_HWDEVICE_TYPE_VDPAU)
+  if (type == AV_HWDEVICE_TYPE_VDPAU)
     return 0;
+
+  if (type == AV_HWDEVICE_TYPE_VAAPI)
+    return is_10bit ? 1 : 0;
 
   if (type == AV_HWDEVICE_TYPE_CUDA)
     return is_10bit ? 1 : 0;
@@ -1070,6 +1072,10 @@ void player_run_loop(PlayerContext *ctx, int *global_quit,
           delay = 0.0;
           drop = 0;
         }
+      }
+
+      if (atomic_load(&ctx->v_dec_eof)) {
+        drop = 0;
       }
 
       if (drop) {
