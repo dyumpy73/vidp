@@ -322,17 +322,37 @@ void player_preload_subtitles(PlayerContext *ctx) {
       continue;
 
     const AVCodec *codec = avcodec_find_decoder(par->codec_id);
-    if (codec) {
-      sub_codecs[i] = avcodec_alloc_context3(codec);
-      if (sub_codecs[i]) {
-        avcodec_parameters_to_context(sub_codecs[i], par);
-        sub_codecs[i]->pkt_timebase = ctx->fmt_ctx->streams[sidx]->time_base;
-        avcodec_open2(sub_codecs[i], codec, NULL);
-      }
+    if (!codec)
+      continue;
+
+    sub_codecs[i] = avcodec_alloc_context3(codec);
+    if (!sub_codecs[i])
+      continue;
+
+    if (avcodec_parameters_to_context(sub_codecs[i], par) < 0) {
+      avcodec_free_context(&sub_codecs[i]);
+      continue;
+    }
+    sub_codecs[i]->pkt_timebase = ctx->fmt_ctx->streams[sidx]->time_base;
+    if (avcodec_open2(sub_codecs[i], codec, NULL) < 0) {
+      avcodec_free_context(&sub_codecs[i]);
+      continue;
     }
   }
 
   AVPacket *pkt = av_packet_alloc();
+
+  if (!pkt) {
+    for (int i = 0; i < ctx->subtitle_stream_count; i++) {
+      if (sub_codecs[i])
+        avcodec_free_context(&sub_codecs[i]);
+    }
+    for (unsigned int i = 0; i < ctx->fmt_ctx->nb_streams; i++) {
+      ctx->fmt_ctx->streams[i]->discard = AVDISCARD_DEFAULT;
+    }
+    av_seek_frame(ctx->fmt_ctx, ctx->video_stream, 0, AVSEEK_FLAG_BACKWARD);
+    return;
+  }
 
   while (av_read_frame(ctx->fmt_ctx, pkt) >= 0) {
     int sub_idx = -1;

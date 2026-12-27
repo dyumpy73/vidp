@@ -219,7 +219,7 @@ typedef struct {
   NavAction nav_action;
 
   atomic_int seek_requested;
-  double seek_target;
+  _Atomic double seek_target;
   int step_pending;
   int consecutive_drops;
   int sub_has_pixels;

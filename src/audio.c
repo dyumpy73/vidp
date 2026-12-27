@@ -83,7 +83,9 @@ int thread_audio_decode(void *data) {
 
   while (!atomic_load(&ctx->abort_request)) {
     if (atomic_exchange(&ctx->a_flush_req, 0)) {
-      avcodec_flush_buffers(ctx->a_codec_ctx);
+      if (ctx->a_codec_ctx) {
+        avcodec_flush_buffers(ctx->a_codec_ctx);
+      }
       if (ctx->swr_ctx) {
         swr_close(ctx->swr_ctx);
         swr_init(ctx->swr_ctx);
@@ -113,6 +115,11 @@ int thread_audio_decode(void *data) {
     }
 
     int gen = atomic_load(&ctx->audio_generation);
+
+    if (!ctx->a_codec_ctx) {
+      av_packet_free(&pkt);
+      continue;
+    }
 
     avcodec_send_packet(ctx->a_codec_ctx, pkt);
     av_packet_free(&pkt);

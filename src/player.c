@@ -1,11 +1,4 @@
 #include "player.h"
-#include <SDL3/SDL_mutex.h>
-#include <SDL3/SDL_timer.h>
-#include <libavcodec/packet.h>
-#include <libavutil/frame.h>
-#include <stdatomic.h>
-#include <stdint.h>
-#include <string.h>
 
 static float g_master_volume = 1.0f;
 static SDL_Window *g_window = NULL;
@@ -84,8 +77,17 @@ void packet_queue_init(PacketQueue *q, int capacity) {
   q->capacity = capacity;
   q->mutex = SDL_CreateMutex();
   q->cond = SDL_CreateCondition();
-  if (!q->mutex || !q->cond)
+  if (!q->mutex || !q->cond) {
+    if (q->mutex) {
+      SDL_DestroyMutex(q->mutex);
+      q->mutex = NULL;
+    }
+    if (q->cond) {
+      SDL_DestroyCondition(q->cond);
+      q->cond = NULL;
+    }
     return;
+  }
   atomic_store(&q->abort_request, 0);
 }
 
@@ -126,6 +128,7 @@ AVPacket *packet_queue_get(PacketQueue *q) {
     return NULL;
   }
   AVPacket *pkt = q->pkts[q->r_idx];
+  q->pkts[q->r_idx] = NULL;
   q->r_idx = (q->r_idx + 1) % q->capacity;
   q->count--;
   SDL_SignalCondition(q->cond);
@@ -150,6 +153,12 @@ void packet_queue_flush(PacketQueue *q) {
 void packet_queue_destroy(PacketQueue *q) {
   if (!q)
     return;
+  for (int i = 0; i < MAX_PACKET_QUEUE_HARD_LIMIT; i++) {
+    if (q->pkts[i]) {
+      av_packet_free(&q->pkts[i]);
+      q->pkts[i] = NULL;
+    }
+  }
   if (q->mutex) {
     SDL_DestroyMutex(q->mutex);
     q->mutex = NULL;
@@ -163,6 +172,12 @@ void packet_queue_destroy(PacketQueue *q) {
 void frame_queue_destroy(FrameQueue *q) {
   if (!q)
     return;
+  for (int i = 0; i < MAX_FRAME_QUEUE_HARD_LIMIT; i++) {
+    if (q->frames[i]) {
+      av_frame_free(&q->frames[i]);
+      q->frames[i] = NULL;
+    }
+  }
   if (q->mutex) {
     SDL_DestroyMutex(q->mutex);
     q->mutex = NULL;

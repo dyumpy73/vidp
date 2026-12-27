@@ -32,6 +32,7 @@ int main(int argc, char *argv[]) {
     printf("[VidP] No files given, showing idle screen.\n");
     if (!player_idle_run(&playlist, &playlist_count) || playlist_count == 0) {
       printf("[VidP] No file selected, exiting.\n");
+      free_playlist(playlist, playlist_count);
       player_cleanup_font();
       SDL_Quit();
       return 0;
