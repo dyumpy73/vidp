@@ -718,7 +718,7 @@ void player_shutdown_display(void) {
 
 void player_compute_dest_rect(PlayerContext *ctx, SDL_FRect *dest_rect) {
   int win_w = 0, win_h = 0;
-  SDL_GetWindowSize(ctx->window, &win_w, &win_h);
+  SDL_GetWindowSizeInPixels(ctx->window, &win_w, &win_h);
   if (win_w < 1)
     win_w = 1;
   if (win_h < 1)

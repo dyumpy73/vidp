@@ -1,7 +1,4 @@
 #include "player.h"
-#include <stdatomic.h>
-#include <stdlib.h>
-#include <time.h>
 
 static void player_fallback_to_sw(PlayerContext *ctx);
 
@@ -106,10 +103,9 @@ int player_init_display(PlayerContext *ctx, const char *title) {
     SDL_WindowFlags flags = SDL_GetWindowFlags(ctx->window);
     int is_maximized = (flags & SDL_WINDOW_MAXIMIZED) != 0;
     int is_fullscreen = (flags & SDL_WINDOW_FULLSCREEN) != 0;
-    int is_tiling_wm = (getenv("SWAYSOCK") != NULL) ||
-                       (getenv("HYPRLAND_INSTANCE_SIGNATURE") != NULL) ||
-                       (getenv("NIRI_SOCKET") != NULL);
-    if (!is_tiling_wm && !is_maximized && !is_fullscreen)
+    const char *driver = SDL_GetCurrentVideoDriver();
+    int driver_wayland = driver && strcmp(driver, "wayland") == 0;
+    if (!driver_wayland && !is_maximized && !is_fullscreen)
       SDL_SetWindowSize(ctx->window, win_w, win_h);
   }
 
